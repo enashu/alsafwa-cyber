@@ -1,0 +1,388 @@
+<!-- ... existing code ... -->
+        // Firebase Configuration & Initialization
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'alsafwa-cyber-portal';
+
+        let db = null;
+        let auth = null;
+        let firebaseUser = null;
+        const LOCAL_DB_KEY = 'alsafwa_cyber_local_db_v1';
+        let useLocalFallback = false;
+
+        // Global Application State
+        let allAccounts = [];
+        let allLectures = [];
+        let allSchedules = {};
+        let currentUser = null;
+        let selectedFilePayload = null;
+        let lastGeneratedCreds = "";
+        let isEditingSchedule = false;
+
+        // Ensure complete initialization and clean local/cloud handling
+        if (typeof window.initApp === 'function' && !window.__appBootstrapped) {
+            window.__appBootstrapped = true;
+            window.addEventListener('DOMContentLoaded', () => {
+                initApp();
+            });
+        }
+                    ];
+                }
+                if (allLectures.length === 0) {
+                    allLectures = [
+                        {
+                            id: 'sample_1',
+                            title: 'مقدمة في أمن الشبكات والجدران النارية (Firewalls)',
+                            subject: 'أمن الشبكات',
+                            stage: 'الثانية',
+                            studyType: 'صباحي',
+                            fileName: 'Network_Security_Lec1.pdf',
+                            fileCategory: 'pdf',
+                            fileType: 'application/pdf',
+                            fileData: '',
+                            isSample: true,
+                            sampleSummary: 'ملخص المحاضرة الأولى: شرح مفاهيم أمن المعلومات (CIA Triad)، أنواع الهجمات الشبكية، وآلية عمل الجدران النارية.',
+                            uploaderName: 'د. أحمد الموسوي (مشرف القسم)',
+                            uploaderUsername: 'admin',
+                            createdAt: Date.now() - 86400000
+                        }
+                    ];
+                }
+                if (!allSchedules['الأولى_مسائي']) {
+                    allSchedules['الأولى_مسائي'] = JSON.parse(JSON.stringify(DEFAULT_STAGE1_EVENING_SCHEDULE));
+                }
+                saveLocalFallback();
+                renderStudentsTable();
+                renderLectures();
+                loadSelectedSchedule();
+                return;
+            }
+
+            if (!db || !firebaseUser) return;
+<!-- ... existing code ... -->
+        function saveLocalFallback() {
+            try {
+                localStorage.setItem(LOCAL_DB_KEY, JSON.stringify({
+                    accounts: allAccounts,
+                    lectures: allLectures,
+                    schedules: allSchedules
+                }));
+            } catch (e) {
+                console.warn('Local storage full or unavailable:', e);
+            }
+        }
+
+        function enableLocalMode() {
+            useLocalFallback = true;
+            try {
+                const saved = JSON.parse(localStorage.getItem(LOCAL_DB_KEY) || 'null');
+                if (saved) {
+                    allAccounts = Array.isArray(saved.accounts) ? saved.accounts : [];
+                    allLectures = Array.isArray(saved.lectures) ? saved.lectures : [];
+                    allSchedules = (saved.schedules && typeof saved.schedules === 'object') ? saved.schedules : {};
+                }
+            } catch (e) {
+                console.warn('Failed reading local DB:', e);
+            }
+            seedInitialDataIfNeeded();
+            document.getElementById('app-loader').classList.add('hidden');
+            if (!currentUser) {
+                document.getElementById('login-view').classList.remove('hidden');
+            }
+        }
+
+        // Start Firebase & Listeners
+        async function initApp() {
+            try {
+                if (!firebaseConfig || !firebaseConfig.apiKey) {
+                    enableLocalMode();
+                    return;
+                }
+                const app = initializeApp(firebaseConfig);
+                auth = getAuth(app);
+                db = getFirestore(app);
+
+                // RULE 3: Auth Before Queries
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+
+                firebaseUser = auth.currentUser;
+                setupRealtimeListeners();
+            } catch (err) {
+                console.warn("Falling back to local browser storage:", err);
+                enableLocalMode();
+            }
+        }
+<!-- ... existing code ... -->
+        window.saveEditedSchedule = async function() {
+            if (!isAdminUser(currentUser)) {
+                showToast('صلاحية تعديل الجدول مقتصرة على المدير فقط', 'error');
+                return;
+            }
+            const currentSched = getCurrentScheduleData();
+
+            const updatedTimeSlots = [...document.querySelectorAll('[data-time-idx]')].map(inp => inp.value.trim() || 'وقت');
+            const updatedRows = currentSched.rows.map((r, rIdx) => ({
+                day: r.day,
+                slots: r.slots.map((_, cIdx) => {
+                    const subjInp = document.querySelector(`[data-row="${rIdx}"][data-col="${cIdx}"]`);
+                    const typeSel = document.querySelector(`[data-type-row="${rIdx}"][data-type-col="${cIdx}"]`);
+                    return {
+                        subject: subjInp ? subjInp.value.trim() || 'فراغ' : 'فراغ',
+                        type: typeSel ? typeSel.value : 'فراغ'
+                    };
+                })
+            }));
+
+            const payload = {
+                key: currentSched.key,
+                stage: currentSched.stage,
+                studyType: currentSched.studyType,
+                timeSlots: updatedTimeSlots,
+                rows: updatedRows,
+                note: document.getElementById('sched-note-input').value.trim(),
+                updatedAt: Date.now()
+            };
+
+            try {
+                if (useLocalFallback || !db) {
+                    allSchedules[currentSched.key] = { id: currentSched.key, ...payload };
+                    saveLocalFallback();
+                } else {
+                    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'schedules', currentSched.key), payload);
+                }
+                isEditingSchedule = false;
+                document.getElementById('schedule-edit-actions').classList.add('hidden');
+                document.getElementById('admin-edit-sched-label').textContent = 'تعديل / تحديث هذا الجدول (المدير فقط)';
+                loadSelectedSchedule();
+                showToast('تم حفظ الجدول الدراسي بنجاح!', 'success');
+            } catch (err) {
+                console.error(err);
+                showToast('حدث خطأ أثناء حفظ الجدول', 'error');
+            }
+        };
+<!-- ... existing code ... -->
+        // Profile Form Update Handler
+        document.getElementById('profile-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            if (!currentUser) return;
+
+            const updatedFields = {
+                fullName: document.getElementById('prof-fullname').value.trim(),
+                university: document.getElementById('prof-university').value.trim() || 'جامعة الصفوة',
+                department: document.getElementById('prof-department').value.trim() || 'هندسة تقنيات الأمن السيبراني',
+                stage: document.getElementById('prof-stage').value,
+                studyType: document.getElementById('prof-study-type').value,
+                phone: document.getElementById('prof-phone').value.trim(),
+                email: document.getElementById('prof-email').value.trim()
+            };
+
+            try {
+                if (useLocalFallback || !db || !firebaseUser) {
+                    Object.assign(currentUser, updatedFields);
+                    allAccounts = allAccounts.map(a => a.id === currentUser.id ? { ...a, ...updatedFields } : a);
+                    saveLocalFallback();
+                    refreshUserUI();
+                } else {
+                    const userDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'student_accounts', currentUser.id);
+                    await updateDoc(userDocRef, updatedFields);
+                }
+                showToast('تم حفظ بيانات الملف الشخصي بنجاح!', 'success');
+            } catch (err) {
+                console.error(err);
+                showToast('حدث خطأ أثناء حفظ البيانات', 'error');
+            }
+        });
+
+        // Admin: Create Student Account with Auto-Generated Password
+        document.getElementById('create-student-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            if (!isAdminUser(currentUser)) {
+                showToast('إنشاء الحسابات متاح للمدير فقط', 'error');
+                return;
+            }
+
+            const rawUsername = document.getElementById('new-stu-username').value.trim().replace(/\s+/g, '_');
+            const stuName = document.getElementById('new-stu-name').value.trim() || rawUsername;
+            const stage = document.getElementById('new-stu-stage').value;
+            const studyType = document.getElementById('new-stu-study').value;
+            const canUpload = document.getElementById('new-stu-can-upload').checked;
+
+            if (!rawUsername) return;
+
+            const exists = allAccounts.some(a => a.username.toLowerCase() === rawUsername.toLowerCase());
+            if (exists) {
+                showToast('اسم المستخدم هذا مستخدم بالفعل، اختر اسماً آخر', 'error');
+                return;
+            }
+
+            const generatedPassword = generateSystemPassword(8);
+
+            const newAccountData = {
+                username: rawUsername,
+                password: generatedPassword,
+                role: 'student',
+                fullName: stuName,
+                university: 'جامعة الصفوة',
+                department: 'هندسة تقنيات الأمن السيبراني',
+                stage: stage,
+                studyType: studyType,
+                phone: '',
+                email: '',
+                canUpload: canUpload,
+                createdAt: Date.now()
+            };
+
+            try {
+                if (useLocalFallback || !db) {
+                    allAccounts.push({ id: `stu_${Date.now()}`, ...newAccountData });
+                    saveLocalFallback();
+                    renderStudentsTable();
+                } else {
+                    const accountsCol = collection(db, 'artifacts', appId, 'public', 'data', 'student_accounts');
+                    await addDoc(accountsCol, newAccountData);
+                }
+
+                // Show Generated Credentials Box
+                document.getElementById('gen-user-display').textContent = rawUsername;
+                document.getElementById('gen-pass-display').textContent = generatedPassword;
+                document.getElementById('generated-cred-box').classList.remove('hidden');
+
+                lastGeneratedCreds = `منصة جامعة الصفوة - قسم هندسة تقنيات الأمن السيبراني\nاسم المستخدم: ${rawUsername}\nكلمة المرور: ${generatedPassword}`;
+
+                document.getElementById('new-stu-username').value = '';
+                document.getElementById('new-stu-name').value = '';
+                showToast('تم إنشاء حساب الطالب وتوليد كلمة المرور بنجاح', 'success');
+            } catch (err) {
+                console.error(err);
+                showToast('فشل إنشاء الحساب، حاول مرة أخرى', 'error');
+            }
+        });
+<!-- ... existing code ... -->
+        // Admin: Toggle Student Upload Permission
+        window.toggleStudentUploadPermission = async function(accountId, currentStatus) {
+            if (!isAdminUser(currentUser)) {
+                showToast('تحديد الصلاحيات متاح للمدير فقط', 'error');
+                return;
+            }
+            try {
+                if (useLocalFallback || !db) {
+                    allAccounts = allAccounts.map(a => a.id === accountId ? { ...a, canUpload: !currentStatus } : a);
+                    saveLocalFallback();
+                    renderStudentsTable();
+                } else {
+                    const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'student_accounts', accountId);
+                    await updateDoc(docRef, { canUpload: !currentStatus });
+                }
+                showToast(!currentStatus ? 'تم تعيينه كـ (مسؤول رفع محاضرات وصور)' : 'تم إرجاعه إلى (طالب - اطلاع فقط)', 'info');
+            } catch (err) {
+                console.error(err);
+                showToast('تعذر تحديث الصلاحية', 'error');
+            }
+        };
+
+        // Admin: Delete Student Account
+        window.deleteStudentAccount = async function(accountId, username) {
+            if (!isAdminUser(currentUser)) {
+                showToast('حذف الحسابات متاح للمدير فقط', 'error');
+                return;
+            }
+            try {
+                if (useLocalFallback || !db) {
+                    allAccounts = allAccounts.filter(a => a.id !== accountId);
+                    saveLocalFallback();
+                    renderStudentsTable();
+                } else {
+                    await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'student_accounts', accountId));
+                }
+                showToast(`تم حذف حساب (${username})`, 'info');
+            } catch (err) {
+                console.error(err);
+                showToast('تعذر حذف الحساب', 'error');
+            }
+        };
+<!-- ... existing code ... -->
+        // Upload Lecture Form Submission
+        document.getElementById('upload-lecture-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            if (!currentUser) return;
+
+            const isAllowed = canUploadLectures(currentUser);
+            if (!isAllowed) {
+                showToast('رفع الملفات والصور مخصص للمدير والمسؤولين المخوّلين فقط', 'error');
+                return;
+            }
+
+            if (!selectedFilePayload) {
+                showToast('يرجى اختيار ملف (PDF, Excel, صورة...) أو التقاط صورة بالكاميرا أولاً', 'error');
+                return;
+            }
+
+            const btn = document.getElementById('submit-lecture-btn');
+            btn.disabled = true;
+            btn.innerHTML = `<span>جاري الرفع والحفظ...</span>`;
+
+            const newLectureData = {
+                title: document.getElementById('lec-title').value.trim(),
+                subject: document.getElementById('lec-subject').value.trim(),
+                stage: document.getElementById('lec-stage').value,
+                studyType: document.getElementById('lec-study-type').value,
+                fileName: selectedFilePayload.fileName,
+                fileType: selectedFilePayload.fileType,
+                fileCategory: selectedFilePayload.fileCategory,
+                fileData: selectedFilePayload.fileData,
+                uploaderName: currentUser.fullName || currentUser.username,
+                uploaderUsername: currentUser.username,
+                createdAt: Date.now()
+            };
+
+            try {
+                if (useLocalFallback || !db || !firebaseUser) {
+                    allLectures.unshift({ id: `lec_${Date.now()}`, ...newLectureData });
+                    saveLocalFallback();
+                    renderLectures();
+                } else {
+                    const lecturesCol = collection(db, 'artifacts', appId, 'public', 'data', 'lectures');
+                    await addDoc(lecturesCol, newLectureData);
+                }
+
+                document.getElementById('lec-title').value = '';
+                document.getElementById('lec-subject').value = '';
+                clearSelectedFile();
+                showToast('تم رفع المحاضرة ونشرها بنجاح!', 'success');
+            } catch (err) {
+                console.error(err);
+                showToast('حدث خطأ أثناء رفع الملف. تأكد من أن حجم الملف مناسب.', 'error');
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = `<i data-lucide="upload" class="w-5 h-5"></i><span>نشر المحاضرة للطلاب</span>`;
+                lucide.createIcons();
+            }
+        });
+
+        // Delete Lecture (Admin or Uploader)
+        window.deleteLecture = async function(lectureId) {
+            if (!currentUser) return;
+            const lec = allLectures.find(l => l.id === lectureId);
+            const allowed = isAdminUser(currentUser) || (lec && lec.uploaderUsername === currentUser.username && canUploadLectures(currentUser));
+            if (!allowed) {
+                showToast('ليس لديك صلاحية حذف هذه المحاضرة', 'error');
+                return;
+            }
+            try {
+                if (useLocalFallback || !db) {
+                    allLectures = allLectures.filter(l => l.id !== lectureId);
+                    saveLocalFallback();
+                    renderLectures();
+                } else {
+                    await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'lectures', lectureId));
+                }
+                showToast('تم حذف المحاضرة', 'info');
+            } catch (err) {
+                console.error(err);
+                showToast('تعذر حذف المحاضرة', 'error');
+            }
+        };
+<!-- ... existing code ... -->
